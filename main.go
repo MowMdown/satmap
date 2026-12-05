@@ -8,6 +8,7 @@
 // maps/<world>/, for ReCON's data folder (satmap -slice picture.jpg slices
 // a picture you already have):
 //
+//	satmap                                                               (finds DayZ through Steam, asks which map)
 //	satmap "C:\Program Files (x86)\Steam\steamapps\common\DayZ"          (lists the maps it finds)
 //	satmap -world enoch "C:\Program Files (x86)\Steam\steamapps\common\DayZ"
 //	satmap "...\DayZ\!Workshop\@Namalsk Island"
@@ -21,11 +22,14 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -77,7 +81,7 @@ func main() {
 	log.SetFlags(0)
 	world := flag.String("world", "", "the map's world name, for the file name (chernarusplus, enoch, sakhal, namalsk, ...); also picks the map when the PBOs hold more than one (default: from the tiles' path)")
 	out := flag.String("o", "", "the picture to write (default maps/<world>.jpg)")
-	px := flag.Int("px", 8192, "the picture's width and height in pixels (at most the tiles' own size)")
+	px := flag.Int("px", 0, "the picture's width and height in pixels, at most the satellite picture's own (default: its own, full detail)")
 	size := flag.Int("size", 0, "the satellite picture's size in tile pixels, without the padding at its edges (default: the tiles' total, rounded down to a multiple of 256; on most maps 1 pixel is 1 m, so this is the map's size)")
 	crop := flag.Int("crop", -1, "pixels to crop from each side of every tile (default: measured from the tiles)")
 	quality := flag.Int("quality", 90, "JPEG quality, 1 to 100")
@@ -91,23 +95,38 @@ func main() {
 	flag.Parse()
 	if *slice != "" {
 		if err := slicePicture(*slice, *tilePx, *quality); err != nil {
-			log.Fatal(err)
+			die(err)
 		}
 		return
 	}
-	if flag.NArg() == 0 {
-		flag.Usage()
-		os.Exit(2)
+	args := flag.Args()
+	if len(args) == 0 {
+		// Double-clicked (or run bare): find DayZ through Steam, ask which
+		// map, and keep the window open at the end.
+		pauseAtEnd = true
+		d, err := findGame(steamRoots())
+		if err != nil {
+			die(err)
+		}
+		log.Printf("found DayZ: %s", d)
+		args = []string{d}
 	}
 
-	layers, closeAll, err := findTiles(flag.Args())
+	layers, closeAll, err := findTiles(args)
 	if err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	defer closeAll()
-	l, name, err := pickLayer(layers, *world)
+	layers = satelliteOnly(layers)
+	var l *layer
+	var name string
+	if *world == "" && len(layers) > 1 && interactive() {
+		l, name, err = askWorld(layers, os.Stdin, os.Stderr)
+	} else {
+		l, name, err = pickLayer(layers, *world)
+	}
 	if err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	nx, ny := 0, 0
 	for k := range l.tiles {
@@ -117,21 +136,21 @@ func main() {
 
 	first, err := decode(l, [2]int{nx / 2, ny / 2})
 	if err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	ts := first.Bounds().Dx()
 	if first.Bounds().Dy() != ts {
-		log.Fatalf("the tiles aren't square (%v)", first.Bounds().Size())
+		dief("the tiles aren't square (%v)", first.Bounds().Size())
 	}
 	c := *crop
 	if c < 0 {
 		if c, err = measureCrop(l, nx, ny, first); err != nil {
-			log.Fatal(err)
+			die(err)
 		}
 	}
 	stride := ts - 2*c
 	if stride <= 0 {
-		log.Fatalf("cropping %d px from each side of %d px tiles leaves nothing", c, ts)
+		dief("cropping %d px from each side of %d px tiles leaves nothing", c, ts)
 	}
 	total := min(nx, ny) * stride
 	src := *size
@@ -139,41 +158,42 @@ func main() {
 		src = total / 256 * 256
 	}
 	if src > total {
-		log.Fatalf("-size %d is bigger than the tiles' %d px", src, total)
+		dief("-size %d is bigger than the tiles' %d px", src, total)
 	}
-	dst := min(*px, src)
+	dst := outPx(*px, src)
 	log.Printf("tiles %d px, %d cropped from each side: %d px in all, %d used, written at %d px", ts, c, total, src, dst)
 
 	img, err := stitch(l, nx, ny, c, stride, src, dst)
 	if err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	path := *out
 	if path == "" {
 		path = filepath.Join("maps", name+".jpg")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	f, err := os.Create(path)
 	if err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: max(1, min(100, *quality))}); err != nil {
 		f.Close()
-		log.Fatal(err)
+		die(err)
 	}
 	if err := f.Close(); err != nil {
-		log.Fatal(err)
+		die(err)
 	}
 	log.Printf("wrote %s: put it in ReCON's data folder as maps/%s.jpg", path, name)
 	if *tiles {
 		dir := filepath.Join(filepath.Dir(path), name)
 		if _, err := mapslice.Write(dir, img, *tilePx, *quality, log.Printf); err != nil {
-			log.Fatal(err)
+			die(err)
 		}
 		log.Printf("wrote the tiles in %s: put the folder in ReCON's data folder as maps/%s", dir, name)
 	}
+	pause()
 }
 
 // slicePicture slices the picture at path into tiles in sliceDir(path).
@@ -498,4 +518,89 @@ func stitch(l *layer, nx, ny, c, stride, src, dst int) (*image.RGBA, error) {
 	}
 	flush(dst)
 	return img, nil
+}
+
+// outPx is the picture's size: px when it asks for less than the satellite
+// picture's own src pixels, else src (0, the default, is full detail).
+func outPx(px, src int) int {
+	if px <= 0 || px > src {
+		return src
+	}
+	return px
+}
+
+// pauseAtEnd keeps the window open before satmap exits, when it was
+// double-clicked: its window would close before the result could be read.
+var pauseAtEnd bool
+
+func pause() {
+	if pauseAtEnd && interactive() {
+		fmt.Fprint(os.Stderr, "\nPress Enter to close.")
+		bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+}
+
+func die(v ...any) {
+	log.Print(v...)
+	pause()
+	os.Exit(1)
+}
+
+func dief(format string, v ...any) { die(fmt.Sprintf(format, v...)) }
+
+// interactive says whether someone is there to answer: stdin is a console.
+func interactive() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// askWorld lists the maps found (by world name) and asks which one to
+// make, until it gets a number on the list.
+func askWorld(layers map[string]*layer, in io.Reader, out io.Writer) (*layer, string, error) {
+	var ls []*layer
+	for _, l := range layers {
+		ls = append(ls, l)
+	}
+	label := func(l *layer) string {
+		if w := worldOf(l.dir); w != "" {
+			return w
+		}
+		return l.where()
+	}
+	sort.Slice(ls, func(a, b int) bool { return label(ls[a]) < label(ls[b]) })
+	fmt.Fprintln(out, "Maps found:")
+	for i, l := range ls {
+		fmt.Fprintf(out, "  %d) %s   (%s)\n", i+1, label(l), l.where())
+	}
+	r := bufio.NewReader(in)
+	for {
+		fmt.Fprintf(out, "Which map? (1-%d): ", len(ls))
+		line, err := r.ReadString('\n')
+		if n, e := strconv.Atoi(strings.TrimSpace(line)); e == nil && n >= 1 && n <= len(ls) {
+			l := ls[n-1]
+			name := worldOf(l.dir)
+			if name == "" {
+				return nil, "", fmt.Errorf("can't tell the world name from %s; give it with -world", l.dir)
+			}
+			return l, name, nil
+		}
+		if err != nil {
+			return nil, "", errors.New("no map picked")
+		}
+	}
+}
+
+// satelliteOnly keeps the satellite tiles (a layers folder) when there are
+// any: the in-game paper maps (usermap) use the same tile names.
+func satelliteOnly(layers map[string]*layer) map[string]*layer {
+	sat := map[string]*layer{}
+	for k, l := range layers {
+		if strings.HasSuffix(strings.ToLower(strings.TrimRight(l.dir, "/")), "layers") {
+			sat[k] = l
+		}
+	}
+	if len(sat) == 0 {
+		return layers
+	}
+	return sat
 }

@@ -130,3 +130,16 @@ func TestSliceDir(t *testing.T) {
 		}
 	}
 }
+
+func TestOutPxDefaultsToFullSize(t *testing.T) {
+	for _, c := range []struct{ px, src, want int }{
+		{0, 15360, 15360},     // default: the satellite picture's own pixels
+		{8192, 15360, 8192},   // smaller on request
+		{99999, 15360, 15360}, // never bigger than the picture
+		{-1, 12800, 12800},
+	} {
+		if got := outPx(c.px, c.src); got != c.want {
+			t.Errorf("outPx(%d, %d) = %d, want %d", c.px, c.src, got, c.want)
+		}
+	}
+}

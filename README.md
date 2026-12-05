@@ -37,6 +37,21 @@ go install github.com/MowMdown/satmap@latest
 
 ## Making a map's picture and tiles
 
+**The easy way:** double-click satmap (or run it with no folder). It finds
+DayZ in your Steam libraries (the default Steam folder and every library it
+lists, other drives included), lists the maps it holds, asks which one to
+make, and writes it next to itself in `maps\`. The window stays open until
+you press Enter.
+
+```
+Maps found:
+  1) chernarusplus
+  2) enoch
+  3) nasdara
+  4) sakhal
+Which map? (1-4): 1
+```
+
 Point it at a PBO or a folder: it looks through every PBO in the folder
 and its subfolders for tiles. For the official maps (Chernarus, Livonia,
 Sakhal, Nasdara) that is the DayZ folder; for a map mod (Namalsk, Deer
@@ -60,8 +75,10 @@ It writes `maps/<world>.jpg` and its tiles, `maps/<world>/`.
   multiple of 256 px, which drops the padding at the edges on the maps we
   know of (`-size N` to set it: on most maps 1 px is 1 m, so it is the
   map's size in metres).
-- It writes 8192 × 8192 px (`-px` to change it, up to the satellite
-  picture's own size). A whole map takes a few seconds.
+- It writes the satellite picture at its own size, full detail (about
+  15360 × 15360 px for Chernarus). `-px N` writes it smaller (`-px 8192`:
+  half the detail, a quarter of the files); it never writes it bigger.
+  A whole map takes a few seconds and about 1.6 GB of memory at full size.
 - `-tiles=false` writes only the picture.
 
 Put the picture and the folder in ReCON's data folder as `maps/<world>.jpg`
